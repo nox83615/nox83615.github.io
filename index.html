@@ -1,218 +1,452 @@
 <!DOCTYPE html>
 <html lang="en">
-
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Quiet Reflections</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Fullscreen PDF Viewer</title>
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Inter Font -->
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@300;400&display=swap" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+    <!-- PDF.js CDN -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
     <style>
         * {
-            margin: 0;
-            padding: 0;
             box-sizing: border-box;
+            user-select: none;
+            -webkit-user-select: none;
+            -webkit-touch-callout: none;
         }
 
-        body {
-            background: #000;
-            color: #fff;
-            font-family: "IBM Plex Sans", sans-serif;
-
-            display: flex;
-            justify-content: center;
-            align-items: center;
-
+        html, body {
+            margin: 0;
+            padding: 0;
             width: 100vw;
             height: 100vh;
             overflow: hidden;
+            background-color: #000000;
+            font-family: 'Inter', sans-serif;
+            touch-action: none; /* Prevent browser pull-to-refresh or pinch zoom interference */
         }
 
-        .container {
-            width: 80vw;
-        }
-
-        p {
-            font-size: 2rem;
-            line-height: 1.8;
-            text-align: center;
-            font-weight: 300;
-            font-style: italic;
-            letter-spacing: 0.02em;
-
-            visibility: hidden;
-        }
-
-        .word {
-            display: inline-block;
-            margin-right: 0.35em;
-
+        /* Smooth 0.5s fade transition for page changes */
+        #pdf-canvas {
             opacity: 0;
-            filter: blur(5px);
-            transform: translateY(12px);
+            transition: opacity 0.5s ease-in-out;
+            display: block;
+            pointer-events: none;
         }
 
-        .word.animate-in {
-            animation: fadeWord 1.15s cubic-bezier(.22, .61, .36, 1) forwards;
+        #pdf-canvas.visible {
+            opacity: 1;
         }
 
-        .word.animate-out {
-            /* "both" instead of "forwards" is the fix: it makes the word hold
-               the fadeWordOut "from" state (fully visible) during its
-               animation-delay, instead of falling back to the base .word
-               rule (opacity: 0) and popping back in when the delay ends. */
-            animation: fadeWordOut 1.15s cubic-bezier(.22, .61, .36, 1) both;
+        /* Subtle auto-fading page indicator */
+        #page-indicator {
+            opacity: 0;
+            transition: opacity 0.4s ease-in-out;
+            pointer-events: none;
         }
 
-        @keyframes fadeWord {
-            from {
-                opacity: 0;
-                filter: blur(5px);
-                transform: translateY(12px);
-            }
-
-            to {
-                opacity: 1;
-                filter: blur(0);
-                transform: translateY(0);
-            }
-        }
-
-        @keyframes fadeWordOut {
-            from {
-                opacity: 1;
-                filter: blur(0);
-                transform: translateY(0);
-            }
-
-            to {
-                opacity: 0;
-                filter: blur(5px);
-                transform: translateY(12px);
-            }
+        #page-indicator.show {
+            opacity: 1;
         }
     </style>
 </head>
+<body class="bg-black text-white relative w-screen h-screen overflow-hidden flex items-center justify-center">
 
-<body>
-    <div class="container">
-        <p id="text"></p>
+    <!-- Main High-DPI Canvas Container -->
+    <main id="viewer-container" class="w-full h-full flex items-center justify-center relative">
+        <canvas id="pdf-canvas" class="shadow-2xl"></canvas>
+    </main>
+
+    <!-- 3 Equal Horizontal Segments Overlay for Click/Tap Navigation -->
+    <div id="interaction-layer" class="fixed inset-0 z-10 grid grid-cols-3 w-full h-full">
+        <div id="zone-left" class="h-full w-full cursor-pointer" aria-label="Previous Page"></div>
+        <div id="zone-center" class="h-full w-full" aria-label="Center Area"></div>
+        <div id="zone-right" class="h-full w-full cursor-pointer" aria-label="Next Page"></div>
     </div>
+
+    <!-- Subtle Auto-Fading Page Indicator -->
+    <div id="page-indicator" class="fixed bottom-5 right-6 z-20 px-3 py-1.5 rounded-full bg-neutral-900/80 border border-white/10 backdrop-blur-md text-xs font-medium tracking-wider text-neutral-300">
+        <span id="page-num">1</span> / <span id="page-count">1</span>
+    </div>
+
+    <!-- Minimal Loading Spinner (Only visible during initial fetch) -->
+    <div id="loading-overlay" class="fixed inset-0 z-30 bg-black flex flex-col items-center justify-center transition-opacity duration-300">
+        <div class="w-8 h-8 border-2 border-neutral-700 border-t-white rounded-full animate-spin mb-3"></div>
+        <p class="text-xs text-neutral-400 tracking-wide">Loading loader.pdf...</p>
+    </div>
+
+    <!-- Unobtrusive Fallback Modal (Shown ONLY if ./loader.pdf fails due to missing file or file:// CORS) -->
+    <div id="fallback-overlay" class="fixed inset-0 z-40 bg-black/95 hidden flex-col items-center justify-center p-6 text-center">
+        <div id="drop-zone" class="max-w-md w-full p-8 rounded-2xl bg-neutral-900/90 border border-neutral-800 hover:border-neutral-600 transition-colors flex flex-col items-center">
+            <svg class="w-10 h-10 text-neutral-400 mb-4" fill="none" stroke="currentColor" stroke-width="1.5" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M19.5 14.25v-2.625a3.375 3.375 0 00-3.375-3.375h-1.5A1.125 1.125 0 0113.5 7.125v-1.5a3.375 3.375 0 00-3.375-3.375H8.25m6.75 12l-3-3m0 0l-3 3m3-3v6m-1.5-15H5.625c-.621 0-1.125.504-1.125 1.125v17.25c0 .621.504 1.125 1.125 1.125h12.75c.621 0 1.125-.504 1.125-1.125V11.25a9 9 0 00-9-9z" />
+            </svg>
+            <h2 class="text-base font-semibold text-white mb-1.5">Unable to load ./loader.pdf</h2>
+            <p id="error-reason" class="text-xs text-neutral-400 mb-6 leading-relaxed">
+                Ensure <code class="text-neutral-200 bg-neutral-800 px-1.5 py-0.5 rounded">loader.pdf</code> is in the same directory and served over HTTP/HTTPS, or select a local PDF file below.
+            </p>
+            <label for="file-input" class="cursor-pointer px-5 py-2.5 rounded-xl bg-white text-black text-xs font-semibold hover:bg-neutral-200 active:scale-95 transition-all">
+                Select PDF File
+            </label>
+            <input id="file-input" type="file" accept="application/pdf" class="hidden" />
+            <p class="text-[11px] text-neutral-500 mt-4">Or drag &amp; drop a PDF anywhere on screen</p>
+        </div>
+    </div>
+
     <script>
-        const paragraphs = [
-            `Every moment leaves a mark, even when no one is watching. We build ourselves through countless ordinary choices, quiet acts of courage, and the willingness to keep moving forward. Time remembers what we often forget: the smallest step, taken with purpose, can quietly change the direction of an entire life forever.`,
-            `No one shall be subjected to arbitrary arrest, detention or exile. Everyone is entitled in full equality to a fair and public hearing by an independent and impartial tribunal. No one shall be subjected to arbitrary interference with privacy, family, home, or correspondence, nor to attacks upon honour and reputation protected by law.`,
-            `The stars have never rushed across the sky, yet every sunrise arrives precisely when it should. Nature succeeds through patience rather than haste, reminding us that lasting achievements often grow from consistency, quiet determination, and countless unseen moments that gradually become extraordinary over time.`,
-            `History often celebrates the loudest victories, yet the strongest foundations are built in silence. A thoughtful decision, an honest conversation, or a single act of kindness may never receive applause, but each leaves behind a legacy stronger than recognition alone could ever provide.`,
-            `Knowledge grows much like a forest. One idea becomes another, every question plants a seed, and every answer opens a path toward countless more discoveries. Those willing to remain curious rarely stop learning, because understanding is never a destination but a lifelong journey forward.`,
-            `The ocean appears calm from afar, yet beneath its surface entire worlds exist beyond ordinary sight. Human lives are much the same. Every person carries untold stories, hidden struggles, forgotten dreams, and silent victories that deserve understanding long before they are ever judged.`,
-            `Every invention began as an impossible thought inside someone's imagination. Progress has always belonged to those willing to ask unusual questions, challenge accepted limits, and continue building despite uncertainty. Innovation rarely appears overnight; it grows patiently through persistence, curiosity, and relentless refinement.`,
-            `There comes a moment when fear quietly disguises itself as comfort, encouraging us to remain exactly where we are. Growth begins only after recognizing that familiar surroundings may protect certainty but rarely create possibility. Every meaningful journey starts with one uncertain step forward.`,
-            `The measure of a person is seldom revealed during moments of success. It becomes visible during failure, disappointment, and uncertainty, when integrity remains even without recognition. Character is formed through decisions nobody applauds, witnessed only by conscience, patience, and the quiet passage of time.`,
-            `Across every generation, ideas outlive monuments, compassion outlasts power, and truth survives louder voices. Civilizations advance not merely through technology or wealth, but through people who choose fairness, wisdom, and responsibility even when easier paths stand directly before them.`,
-            `The future is not something that simply arrives; it is something shaped by every choice made today. Small actions, repeated with dedication, create outcomes that once seemed impossible. The people who transform the world are often those who quietly believed change was possible before anyone else could see it.`,
-            `A single candle can challenge the darkness around it, not because it removes the entire night, but because it proves that light can exist. Hope works in the same way. Even the smallest expression of kindness, courage, or compassion can influence lives beyond what we may ever know.`,
-            `Time carries away many things: possessions, achievements, and moments we once believed would last forever. Yet the impressions we leave upon others remain in ways we cannot measure. A gentle word, a helping hand, or a moment of understanding can become someone's reason to continue moving forward.`,
-            `The universe is filled with mysteries waiting beyond the limits of human understanding. Every discovery begins with curiosity and every breakthrough begins with someone refusing to accept that something cannot be known. The desire to explore is one of humanity's oldest and most powerful forces.`,
-            `Silence is not always emptiness. Sometimes silence contains reflection, wisdom, and the answers that cannot be found through constant noise. In quiet moments, people often discover their deepest thoughts, understand their true intentions, and find clarity hidden beneath the distractions of everyday life.`,
-            `Mountains are not conquered by a single movement, but by thousands of careful steps taken with determination. Life follows the same pattern. Great achievements are rarely created through sudden miracles; they emerge from patience, discipline, resilience, and the courage to continue despite obstacles.`,
-            `The greatest conversations are not always remembered because of the words spoken, but because of the feelings they created. Being heard, understood, and valued is a universal human desire. Sometimes the simplest moments of connection become the memories that remain with us for years.`,
-            `Dreams are fragile at first, existing only as thoughts and possibilities. They become reality when paired with effort, discipline, and belief. Every accomplishment that appears impossible from a distance was once only an idea waiting for someone brave enough to pursue it.`,
-            `Humanity has always moved forward through cooperation. Great achievements are rarely the result of one person alone; they are built through shared knowledge, collective effort, and the willingness to help one another. The future becomes brighter whenever people choose unity over division.`,
-            `The road ahead will not always be clear, and uncertainty will often accompany every meaningful decision. Yet uncertainty is not a sign to stop; it is an invitation to discover. The unknown holds not only challenges, but also opportunities waiting for those willing to step forward.`,
-            `The smallest moments often carry the deepest meaning. A smile offered during a difficult day, a hand extended during struggle, or a word of encouragement can create ripples that continue long after the moment has passed. Kindness is powerful because its effects travel further than we can see.`,
-            `We are shaped not only by what happens to us, but by how we respond to what happens. Challenges may test our strength, but they also reveal our ability to adapt, learn, and become something greater than we were before.`,
-            `The world is constantly changing, yet some values remain timeless: honesty, compassion, curiosity, and courage. These principles guide humanity through uncertainty and remind us that progress is not measured only by what we create, but also by who we become.`,
-            `A person may spend years searching for extraordinary experiences while overlooking the beauty hidden within ordinary moments. Life's most meaningful memories are often created quietly, through simple interactions, familiar places, and the people who make everyday existence feel valuable.`,
-            `The horizon always appears distant until the journey begins. Every explorer, creator, and dreamer once stood before uncertainty without knowing what awaited them. Progress belongs to those who accept the unknown, embrace learning, and continue walking even when the destination remains invisible.`,
-            `No achievement is built without patience. Behind every masterpiece, discovery, and success lies countless hours of preparation, failure, adjustment, and persistence. What appears effortless from the outside is often the result of dedication hidden away from public view.`,
-            `The mind is one of humanity's greatest landscapes, capable of imagining worlds that have never existed and solving problems that once seemed impossible. Every invention, every story, and every discovery begins as a thought waiting to become reality.`,
-            `Peace is not merely the absence of conflict; it is the presence of understanding, respect, and cooperation. A peaceful world is created through countless individual choices to listen, forgive, and recognize the shared humanity connecting every person.`,
-            `The greatest journeys are not always measured by distance traveled. Sometimes they are measured by lessons learned, perspectives changed, and the person we become along the way. Growth often happens quietly, through experiences that slowly transform how we see ourselves and the world.`,
-            `At the end of every chapter comes the beginning of another. Life continuously offers opportunities to learn, rebuild, and improve. The past may influence our path, but it does not have to determine our destination. Every new moment carries the possibility of change.`
-        ];
+        // Configure PDF.js worker from matching CDN version
+        pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
 
-        const DISPLAY_DURATION = 45000;
-        const BLACK_SCREEN_DELAY = 1000;
-        const WORD_STAGGER = 150;
-        const WORD_ANIMATION_DURATION = 1150;
+        // Application State
+        const state = {
+            pdfDoc: null,
+            currentPage: 1,
+            totalPages: 0,
+            isTransitioning: false,
+            renderTask: null,
+            indicatorTimeout: null,
+            // Pointer / Swipe tracking
+            pointerDown: false,
+            startX: 0,
+            startY: 0,
+            startTime: 0,
+            didSwipe: false
+        };
 
-        const paragraph = document.getElementById("text");
-        let currentWords = [];
-        let cycleTimers = [];
+        // DOM Elements
+        const canvas = document.getElementById('pdf-canvas');
+        const ctx = canvas.getContext('2d', { alpha: false });
+        const loadingOverlay = document.getElementById('loading-overlay');
+        const fallbackOverlay = document.getElementById('fallback-overlay');
+        const errorReasonEl = document.getElementById('error-reason');
+        const fileInput = document.getElementById('file-input');
+        const pageIndicator = document.getElementById('page-indicator');
+        const pageNumEl = document.getElementById('page-num');
+        const pageCountEl = document.getElementById('page-count');
+        const interactionLayer = document.getElementById('interaction-layer');
 
-        function getRandomQuote() {
-            return paragraphs[Math.floor(Math.random() * paragraphs.length)] || "";
+        /**
+         * Requests fullscreen mode on the document if not already active.
+         * Handles vendor prefixes and suppresses permission errors gracefully.
+         */
+        function requestFullscreenSafely() {
+            try {
+                const isFullscreen = document.fullscreenElement ||
+                                     document.webkitFullscreenElement ||
+                                     document.mozFullScreenElement ||
+                                     document.msFullscreenElement;
+
+                if (!isFullscreen) {
+                    const elem = document.documentElement;
+                    const req = elem.requestFullscreen ||
+                                elem.webkitRequestFullscreen ||
+                                elem.mozRequestFullScreen ||
+                                elem.msRequestFullscreen;
+
+                    if (req) {
+                        const promise = req.call(elem);
+                        if (promise && typeof promise.catch === 'function') {
+                            promise.catch(() => {
+                                // Silently ignore if browser blocks fullscreen on certain event types
+                            });
+                        }
+                    }
+                }
+            } catch (err) {
+                // Ignore any synchronous fullscreen errors
+            }
         }
 
-        function clearAllTimers() {
-            cycleTimers.forEach(clearTimeout);
-            cycleTimers = [];
+        /**
+         * Briefly shows the subtle page indicator ("1 / 10") and fades it out.
+         */
+        function showPageIndicator() {
+            if (!state.pdfDoc) return;
+            pageNumEl.textContent = state.currentPage;
+            pageCountEl.textContent = state.totalPages;
+            pageIndicator.classList.add('show');
+
+            if (state.indicatorTimeout) {
+                clearTimeout(state.indicatorTimeout);
+            }
+            state.indicatorTimeout = setTimeout(() => {
+                pageIndicator.classList.remove('show');
+            }, 1800);
         }
 
-        function addTimer(fn, delay) {
-            const id = setTimeout(fn, delay);
-            cycleTimers.push(id);
-            return id;
+        /**
+         * Renders a specific page onto the high-DPI canvas, scaled to fit 100vw x 100vh.
+         * @param {number} pageNumber
+         */
+        async function renderPage(pageNumber) {
+            if (!state.pdfDoc) return;
+
+            try {
+                // Cancel any in-progress render task to avoid overlapping draws
+                if (state.renderTask) {
+                    try {
+                        state.renderTask.cancel();
+                    } catch (_) {}
+                }
+
+                const page = await state.pdfDoc.getPage(pageNumber);
+
+                // Unscaled viewport (scale = 1)
+                const unscaledViewport = page.getViewport({ scale: 1 });
+
+                // Calculate fit-to-screen scale preserving aspect ratio
+                const screenWidth = window.innerWidth;
+                const screenHeight = window.innerHeight;
+                const scaleX = screenWidth / unscaledViewport.width;
+                const scaleY = screenHeight / unscaledViewport.height;
+                const fitScale = Math.min(scaleX, scaleY);
+
+                // Account for device pixel ratio for crisp rendering on Retina/4K displays
+                const dpr = Math.min(window.devicePixelRatio || 1, 3);
+                const outputViewport = page.getViewport({ scale: fitScale * dpr });
+
+                // Set internal canvas pixel dimensions
+                canvas.width = Math.floor(outputViewport.width);
+                canvas.height = Math.floor(outputViewport.height);
+
+                // Set CSS display dimensions to exact fitted size
+                canvas.style.width = `${Math.floor(unscaledViewport.width * fitScale)}px`;
+                canvas.style.height = `${Math.floor(unscaledViewport.height * fitScale)}px`;
+
+                // Fill background white before rendering PDF page (PDFs assume white paper)
+                ctx.fillStyle = '#ffffff';
+                ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+                const renderContext = {
+                    canvasContext: ctx,
+                    viewport: outputViewport
+                };
+
+                state.renderTask = page.render(renderContext);
+                await state.renderTask.promise;
+                state.renderTask = null;
+            } catch (err) {
+                if (err && err.name !== 'RenderingCancelledException') {
+                    console.error('Error rendering PDF page:', err);
+                }
+            }
         }
 
-        function showQuote() {
-            clearAllTimers();
-            paragraph.innerHTML = "";
-            paragraph.style.visibility = "visible";
+        /**
+         * Transitions to a target page using a 0.5s (500ms) fade-out -> render -> fade-in sequence.
+         * Prevents overlapping transitions if triggered rapidly.
+         * @param {number} targetPage
+         */
+        async function goToPage(targetPage) {
+            if (!state.pdfDoc || state.isTransitioning) return;
+            if (targetPage < 1 || targetPage > state.totalPages || targetPage === state.currentPage) {
+                return;
+            }
 
-            const text = getRandomQuote();
-            const words = text.split(/\s+/);
+            state.isTransitioning = true;
 
-            currentWords = [];
+            // 1. Trigger 0.5s fade out
+            canvas.classList.remove('visible');
 
-            words.forEach((word, index) => {
-                const span = document.createElement("span");
-                span.className = "word animate-in";
-                span.textContent = word;
-                span.style.animationDelay = `${index * WORD_STAGGER}ms`;
-                paragraph.appendChild(span);
-                currentWords.push(span);
+            // 2. Wait 500ms for fade-out CSS transition to complete
+            await new Promise(resolve => setTimeout(resolve, 500));
+
+            // 3. Update page number and render next page off-opacity
+            state.currentPage = targetPage;
+            await renderPage(state.currentPage);
+
+            // 4. Trigger 0.5s fade in on next animation frame
+            requestAnimationFrame(() => {
+                canvas.classList.add('visible');
+                showPageIndicator();
             });
 
-            const entranceDuration = (words.length - 1) * WORD_STAGGER + WORD_ANIMATION_DURATION;
-
-            addTimer(() => {
-                hideQuote();
-            }, entranceDuration + DISPLAY_DURATION);
+            // 5. Wait 500ms for fade-in to complete before unlocking navigation
+            await new Promise(resolve => setTimeout(resolve, 500));
+            state.isTransitioning = false;
         }
 
-        function hideQuote() {
-            currentWords.forEach((span, index) => {
-                span.classList.remove("animate-in");
-                span.style.animationDelay = `${index * WORD_STAGGER}ms`;
-                span.classList.add("animate-out");
-            });
-
-            const exitDuration =
-                (currentWords.length - 1) * WORD_STAGGER + WORD_ANIMATION_DURATION;
-
-            addTimer(() => {
-                paragraph.innerHTML = "";
-                paragraph.style.visibility = "hidden";
-                addTimer(() => {
-                    showQuote();
-                }, BLACK_SCREEN_DELAY);
-            }, exitDuration);
+        function nextPage() {
+            goToPage(state.currentPage + 1);
         }
 
-        function startCycle() {
-            addTimer(() => {
-                showQuote();
-            }, BLACK_SCREEN_DELAY);
+        function prevPage() {
+            goToPage(state.currentPage - 1);
         }
 
-        window.addEventListener("load", () => {
-            startCycle();
+        /**
+         * Initializes the PDF document from a URL, ArrayBuffer, or Uint8Array.
+         * @param {string|Object} source
+         */
+        async function loadPDFDocument(source) {
+            try {
+                loadingOverlay.classList.remove('hidden');
+                loadingOverlay.style.opacity = '1';
+                fallbackOverlay.classList.add('hidden');
+                fallbackOverlay.classList.remove('flex');
+
+                const loadingTask = pdfjsLib.getDocument(source);
+                state.pdfDoc = await loadingTask.promise;
+                state.totalPages = state.pdfDoc.numPages;
+                state.currentPage = 1;
+
+                // Render initial page
+                await renderPage(state.currentPage);
+
+                // Hide loading screen and fade in first page over 0.5s
+                loadingOverlay.style.opacity = '0';
+                setTimeout(() => {
+                    loadingOverlay.classList.add('hidden');
+                }, 300);
+
+                requestAnimationFrame(() => {
+                    canvas.classList.add('visible');
+                    showPageIndicator();
+                });
+            } catch (err) {
+                console.warn('PDF Load Error:', err);
+                loadingOverlay.classList.add('hidden');
+                fallbackOverlay.classList.remove('hidden');
+                fallbackOverlay.classList.add('flex');
+
+                if (window.location.protocol === 'file:') {
+                    errorReasonEl.innerHTML = 'Browser security blocks automatic loading of <code class="text-neutral-200 bg-neutral-800 px-1.5 py-0.5 rounded">./loader.pdf</code> over <code class="text-neutral-200 bg-neutral-800 px-1.5 py-0.5 rounded">file://</code>. Select your PDF below or run via a local web server.';
+                }
+            }
+        }
+
+        // ==========================================
+        // NAVIGATION & INTERACTION EVENT LISTENERS
+        // ==========================================
+
+        // 1. Global Interaction -> Auto-Fullscreen
+        ['pointerdown', 'keydown'].forEach(evtName => {
+            window.addEventListener(evtName, () => {
+                requestFullscreenSafely();
+            }, { passive: true });
         });
-        //83615
+
+        // 2. Keyboard Arrow Navigation
+        window.addEventListener('keydown', (e) => {
+            if (!state.pdfDoc) return;
+
+            if (e.key === 'ArrowRight') {
+                e.preventDefault();
+                nextPage();
+            } else if (e.key === 'ArrowLeft') {
+                e.preventDefault();
+                prevPage();
+            }
+        });
+
+        // 3. Unified Pointer (Mouse + Touch) Swipe & 3-Segment Tap Navigation
+        const SWIPE_THRESHOLD = 45; // Minimum horizontal px distance to register a swipe
+
+        interactionLayer.addEventListener('pointerdown', (e) => {
+            // Only respond to primary mouse button or touch
+            if (e.pointerType === 'mouse' && e.button !== 0) return;
+
+            state.pointerDown = true;
+            state.didSwipe = false;
+            state.startX = e.clientX;
+            state.startY = e.clientY;
+            state.startTime = Date.now();
+        });
+
+        interactionLayer.addEventListener('pointerup', (e) => {
+            if (!state.pointerDown) return;
+            state.pointerDown = false;
+
+            const deltaX = e.clientX - state.startX;
+            const deltaY = e.clientY - state.startY;
+            const absX = Math.abs(deltaX);
+            const absY = Math.abs(deltaY);
+
+            // Check if horizontal swipe gesture occurred
+            if (absX >= SWIPE_THRESHOLD && absX > absY * 1.2) {
+                state.didSwipe = true;
+                if (deltaX < 0) {
+                    // Swiped Left -> Next Page
+                    nextPage();
+                } else {
+                    // Swiped Right -> Previous Page
+                    prevPage();
+                }
+                return;
+            }
+
+            // Otherwise treat as a tap/click if movement was minimal
+            if (absX < 15 && absY < 15) {
+                const screenWidth = window.innerWidth;
+                const third = screenWidth / 3;
+
+                if (e.clientX < third) {
+                    // Left 33.33% segment -> Previous Page
+                    prevPage();
+                } else if (e.clientX > third * 2) {
+                    // Right 33.33% segment -> Next Page
+                    nextPage();
+                }
+                // Center 33.33% segment triggers fullscreen (handled globally) without turning page
+            }
+        });
+
+        interactionLayer.addEventListener('pointercancel', () => {
+            state.pointerDown = false;
+        });
+
+        // 4. Responsive Resize & Fullscreen Change Re-rendering
+        let resizeDebounce = null;
+        function handleViewportResize() {
+            if (!state.pdfDoc) return;
+            if (resizeDebounce) clearTimeout(resizeDebounce);
+            resizeDebounce = setTimeout(() => {
+                renderPage(state.currentPage);
+            }, 100);
+        }
+
+        window.addEventListener('resize', handleViewportResize);
+        document.addEventListener('fullscreenchange', handleViewportResize);
+        document.addEventListener('webkitfullscreenchange', handleViewportResize);
+
+        // 5. Fallback File Input & Drag-and-Drop Handlers
+        function handleLocalFile(file) {
+            if (!file || file.type !== 'application/pdf') return;
+            requestFullscreenSafely();
+            const reader = new FileReader();
+            reader.onload = function(evt) {
+                const typedArray = new Uint8Array(evt.target.result);
+                loadPDFDocument({ data: typedArray });
+            };
+            reader.readAsArrayBuffer(file);
+        }
+
+        fileInput.addEventListener('change', (e) => {
+            if (e.target.files && e.target.files[0]) {
+                handleLocalFile(e.target.files[0]);
+            }
+        });
+
+        window.addEventListener('dragover', (e) => {
+            e.preventDefault();
+        });
+
+        window.addEventListener('drop', (e) => {
+            e.preventDefault();
+            if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0]) {
+                handleLocalFile(e.dataTransfer.files[0]);
+            }
+        });
+
+        // Initial Boot: Attempt to load ./loader.pdf immediately
+        window.addEventListener('DOMContentLoaded', () => {
+            loadPDFDocument('./loader.pdf');
+        });
     </script>
 </body>
-
 </html>
